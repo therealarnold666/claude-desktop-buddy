@@ -213,6 +213,9 @@ static bool interactiveSubmissionPending() {
 }
 
 static uint8_t drawCenteredWrappedBlock(const char* text, int topY, int maxRows, uint16_t color, int maxPx = 124, int lineHeight = 14);
+static uint8_t drawCenteredWrappedBlockAt(const char* text, int centerX, int topY, int maxRows, uint16_t color, int maxPx = 124, int lineHeight = 14);
+static uint8_t drawCenteredClippedBlockAt(const char* text, int centerX, int topY, int maxRows, uint16_t color, int maxPx = 124, int lineHeight = 14);
+static uint8_t drawLeftClippedBlockAt(const char* text, int leftX, int topY, int maxRows, uint16_t color, int maxPx = 124, int lineHeight = 12);
 static uint8_t drawWrappedParagraph(const char* text, int x, int y, int maxRows, int maxPx, int lineHeight, uint16_t color);
 static int paragraphLineHeight(const char* text, int baseLineHeight);
 static uint8_t drawBodyWrappedParagraph(const char* text, int x, int y, int maxRows, int maxPx, int lineHeight, uint16_t color);
@@ -1223,19 +1226,30 @@ static void drawApproval() {
 
   spr.setTextSize(1);
   spr.setTextColor(p.textDim, p.bg);
-  spr.setCursor(x + 4, y + 4);
   uint32_t waited = (millis() - promptArrivedMs) / 1000;
-  if (waited >= 10) spr.setTextColor(HOT, p.bg);
-  spr.printf("approve? %lus", (unsigned long)waited);
 
   int toolLen = strlen(tama.promptTool);
   spr.setTextColor(p.text, p.bg);
   if (land) {
-    spr.setTextSize(1);
-    drawCenteredWrappedBlock(tama.promptTool, y + 24, 2, p.text, w - 12, 12);
+    const int innerX = x + 6;
+    const int innerW = w - 12;
+    const int panelCenterX = x + (w / 2);
+    spr.setTextColor(waited >= 10 ? HOT : p.textDim, p.bg);
+    spr.drawString("approve?", innerX, y + 5);
+    char secsBuf[12];
+    snprintf(secsBuf, sizeof(secsBuf), "%lus", (unsigned long)waited);
+    spr.drawRightString(secsBuf, x + w - 6, y + 5);
+
+    spr.setTextColor(p.text, p.bg);
+    drawCenteredWrappedBlockAt(tama.promptTool, panelCenterX, y + 23, 2, p.text, innerW, 11);
+
+    spr.drawFastHLine(innerX, y + 44, innerW, p.textDim);
     spr.setTextColor(p.textDim, p.bg);
-    drawCenteredWrappedBlock(tama.promptHint, y + 50, 3, p.textDim, w - 12, 11);
+    drawLeftClippedBlockAt(tama.promptHint, innerX, y + 52, 4, p.textDim, innerW, 12);
   } else {
+    spr.setCursor(x + 4, y + 4);
+    if (waited >= 10) spr.setTextColor(HOT, p.bg);
+    spr.printf("approve? %lus", (unsigned long)waited);
     spr.setTextSize(toolLen <= 10 ? 2 : 1);
     spr.setCursor(4, y + (toolLen <= 10 ? 14 : 18));
     spr.print(tama.promptTool);
@@ -1256,12 +1270,19 @@ static void drawApproval() {
     spr.setCursor(x + 4, y + AREA - 12);
     spr.print("sent...");
   } else {
-    spr.setTextColor(GREEN, p.bg);
-    spr.setCursor(x + 4, y + AREA - 12);
-    spr.print("A: approve");
-    spr.setTextColor(HOT, p.bg);
-    spr.setCursor(x + w - 48, y + AREA - 12);
-    spr.print("B: deny");
+    if (land) {
+      spr.setTextColor(GREEN, p.bg);
+      spr.drawString("A ok", x + 6, y + AREA - 12);
+      spr.setTextColor(HOT, p.bg);
+      spr.drawRightString("B no", x + w - 6, y + AREA - 12);
+    } else {
+      spr.setTextColor(GREEN, p.bg);
+      spr.setCursor(x + 4, y + AREA - 12);
+      spr.print("A: approve");
+      spr.setTextColor(HOT, p.bg);
+      spr.setCursor(x + w - 48, y + AREA - 12);
+      spr.print("B: deny");
+    }
   }
 }
 
@@ -1342,7 +1363,66 @@ static uint8_t wrapIntoCenteredUtf8(const char* in, char out[][96], uint8_t maxR
   return out[row][0] ? row + 1 : row;
 }
 
+static uint8_t wrapIntoClippedUtf8(const char* in, char out[][96], uint8_t maxRows, int maxPx) {
+  if (!in || !*in || maxRows == 0) return 0;
+
+  uint8_t row = 0;
+  uint8_t colBytes = 0;
+  bool trimLeadingSpace = true;
+  out[row][0] = 0;
+  const uint8_t* p = (const uint8_t*)in;
+
+  while (*p && row < maxRows) {
+    if (*p == '\n' || *p == '\r') {
+      if (colBytes > 0) {
+        out[row][colBytes] = 0;
+        if (++row >= maxRows) return row;
+        out[row][0] = 0;
+        colBytes = 0;
+      }
+      trimLeadingSpace = true;
+      ++p;
+      continue;
+    }
+
+    uint8_t len = utf8CharLen(*p);
+    char glyph[8] = {0};
+    for (uint8_t i = 0; i < len && p[i]; i++) glyph[i] = (char)p[i];
+
+    if (trimLeadingSpace && glyph[0] == ' ') {
+      p += len;
+      continue;
+    }
+
+    char candidate[96];
+    memcpy(candidate, out[row], colBytes);
+    memcpy(candidate + colBytes, glyph, len);
+    candidate[colBytes + len] = 0;
+
+    if (colBytes > 0 && spr.textWidth(candidate) > maxPx) {
+      out[row][colBytes] = 0;
+      if (++row >= maxRows) return row;
+      out[row][0] = 0;
+      colBytes = 0;
+      trimLeadingSpace = true;
+      continue;
+    }
+
+    memcpy(out[row] + colBytes, glyph, len);
+    colBytes += len;
+    out[row][colBytes] = 0;
+    trimLeadingSpace = false;
+    p += len;
+  }
+
+  return out[row][0] ? row + 1 : row;
+}
+
 static uint8_t drawCenteredWrappedBlock(const char* text, int topY, int maxRows, uint16_t color, int maxPx, int lineHeight) {
+  return drawCenteredWrappedBlockAt(text, W / 2, topY, maxRows, color, maxPx, lineHeight);
+}
+
+static uint8_t drawCenteredWrappedBlockAt(const char* text, int centerX, int topY, int maxRows, uint16_t color, int maxPx, int lineHeight) {
   char lines[12][96] = {{0}};
   uint8_t rows = 0;
   spr.setFont(interactiveTextFont(text));
@@ -1355,7 +1435,35 @@ static uint8_t drawCenteredWrappedBlock(const char* text, int topY, int maxRows,
     for (uint8_t i = 0; i < rows; i++) snprintf(lines[i], sizeof(lines[i]), "%s", asciiLines[i]);
   }
   spr.setTextColor(color, characterPalette().bg);
-  for (uint8_t i = 0; i < rows; i++) spr.drawString(lines[i], W / 2, topY + i * lineHeight);
+  spr.setTextDatum(MC_DATUM);
+  for (uint8_t i = 0; i < rows; i++) spr.drawString(lines[i], centerX, topY + i * lineHeight);
+  spr.setTextDatum(TL_DATUM);
+  restoreDefaultUiFont();
+  return rows;
+}
+
+static uint8_t drawCenteredClippedBlockAt(const char* text, int centerX, int topY, int maxRows, uint16_t color, int maxPx, int lineHeight) {
+  char lines[12][96] = {{0}};
+  spr.setFont(interactiveTextFont(text));
+  spr.setTextSize(1);
+  uint8_t rows = wrapIntoCenteredUtf8(text ? text : "", lines, maxRows, maxPx);
+  spr.setTextColor(color, characterPalette().bg);
+  spr.setTextDatum(MC_DATUM);
+  for (uint8_t i = 0; i < rows; i++) spr.drawString(lines[i], centerX, topY + i * lineHeight);
+  spr.setTextDatum(TL_DATUM);
+  restoreDefaultUiFont();
+  return rows;
+}
+
+static uint8_t drawLeftClippedBlockAt(const char* text, int leftX, int topY, int maxRows, uint16_t color, int maxPx, int lineHeight) {
+  char lines[12][96] = {{0}};
+  if (containsNonAscii(text)) spr.setFont(interactiveTextFont(text));
+  else spr.setFont(&fonts::Font0);
+  spr.setTextSize(1);
+  uint8_t rows = wrapIntoClippedUtf8(text ? text : "", lines, maxRows, maxPx);
+  spr.setTextColor(color, characterPalette().bg);
+  spr.setTextDatum(TL_DATUM);
+  for (uint8_t i = 0; i < rows; i++) spr.drawString(lines[i], leftX, topY + i * lineHeight);
   restoreDefaultUiFont();
   return rows;
 }
@@ -2013,6 +2121,11 @@ void loop() {
         tama.promptTool[0] = 0;
         tama.promptHint[0] = 0;
         tama.sessionsWaiting = 0;  // sync with UI so derive() stops showing attention
+        displayMode = DISP_NORMAL;
+        menuOpen = settingsOpen = resetOpen = false;
+        applyDisplayMode();
+        characterInvalidate();
+        if (buddyMode) buddyInvalidate();
         uint32_t tookS = (millis() - promptArrivedMs) / 1000;
         statsOnApproval(tookS);
         beep(2400, 60);
@@ -2055,10 +2168,15 @@ void loop() {
       lastHandledPromptId[sizeof(lastHandledPromptId)-1] = 0;
       responseSent = true;
       tama.promptId[0] = 0;
-       tama.promptTool[0] = 0;
-       tama.promptHint[0] = 0;
-       tama.sessionsWaiting = 0;  // sync with UI so derive() stops showing attention
-       statsOnDenial();
+      tama.promptTool[0] = 0;
+      tama.promptHint[0] = 0;
+      tama.sessionsWaiting = 0;  // sync with UI so derive() stops showing attention
+      displayMode = DISP_NORMAL;
+      menuOpen = settingsOpen = resetOpen = false;
+      applyDisplayMode();
+      characterInvalidate();
+      if (buddyMode) buddyInvalidate();
+      statsOnDenial();
       beep(600, 60);
     } else if (inInteractive) {
       beep(1200, 20);
